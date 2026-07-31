@@ -1,0 +1,14 @@
+# Julia package environment
+Manifest.toml
+
+# Coverage and allocation output
+*.jl.cov
+*.jl.*.cov
+*.jl.*.mem
+
+# Generated documentation
+docs/build/
+
+# Editor files
+.vscode/
+.DS_Store
