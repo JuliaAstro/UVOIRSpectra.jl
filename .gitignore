@@ -6,9 +6,6 @@ Manifest.toml
 *.jl.*.cov
 *.jl.*.mem
 
-# Generated documentation
-docs/build/
-
 # Editor files
 .vscode/
 .DS_Store
