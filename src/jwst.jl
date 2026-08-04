@@ -4,10 +4,6 @@ struct X1D <: JWSTProduct end
 struct C1D <: JWSTProduct end
 
 """
-Separate function union type
-"""
-
-"""
     read_spectrum(path; T=Float64)
 
 Read one extracted JWST spectrum from an `x1d` or `c1d` FITS product.
