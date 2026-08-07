@@ -24,7 +24,8 @@ end
 
 Read all extracted JWST spectra from an `x1d` or `c1d` FITS product.
 Wavelength and flux units are attached using Unitful without converting the
-values stored in the FITS table.
+values stored in the FITS table. Columns with empty unit headers remain
+unitless and produce a warning.
 """
 function read_spectra(path::AbstractString; T::Type = Float64)
     info = inspect_product(path)
@@ -43,10 +44,11 @@ function read_spectra(path::AbstractString; T::Type = Float64)
         expected_extension = _extension_name(product_type)
         spectra = SpectrumBase.SingleSpectrum[]
         skipped = 0
+        inconsistent_lengths = 0
 
         for (index, hdu) in pairs(fits)
             _card_string(hdu.cards, "EXTNAME") == expected_extension || continue
-            parsed, dropped = _parse_hdu(
+            parsed, dropped, inconsistent = _parse_hdu(
                 product_type,
                 hdu,
                 primary_cards,
@@ -55,11 +57,16 @@ function read_spectra(path::AbstractString; T::Type = Float64)
             )
             append!(spectra, parsed)
             skipped += dropped
+            inconsistent_lengths += inconsistent
         end
 
         if skipped > 0
             noun = skipped == 1 ? "row" : "rows"
             @warn "Skipped $skipped spectral $noun with no valid wavelength samples in $(basename(path))."
+        end
+        if inconsistent_lengths > 0
+            noun = inconsistent_lengths == 1 ? "spectrum" : "spectra"
+            @warn "N_ALONGDISP disagreed with the number of finite WAVELENGTH samples for $inconsistent_lengths $noun in $(basename(path)). N_ALONGDISP was used as the vector length."
         end
         isempty(spectra) && throw(ArgumentError(
             "No usable spectra were found in $(basename(path)) after removing invalid wavelength samples.",
@@ -127,19 +134,20 @@ end
 
 function _spectra_from_hdu(hdu, primary_cards, product, hdu_index; T::Type)
     rows = hdu.data
-    isempty(rows) && return (SpectrumBase.SingleSpectrum[], 0)
+    isempty(rows) && return (SpectrumBase.SingleSpectrum[], 0, 0)
 
     first_row = first(rows)
     names = propertynames(first_row)
     _require_column(names, :WAVELENGTH, hdu)
     _require_column(names, :FLUX, hdu)
+    units = _spectrum_units(hdu, hdu_index)
 
     if getproperty(first_row, :WAVELENGTH) isa Number
         columns = Dict{Symbol,Any}(
             name => [getproperty(row, name) for row in rows]
             for name in names if name ∉ (:WAVELENGTH, :FLUX)
         )
-        spectrum = _build_spectrum(
+        spectrum, inconsistent = _build_spectrum(
             [getproperty(row, :WAVELENGTH) for row in rows],
             [getproperty(row, :FLUX) for row in rows],
             columns,
@@ -148,18 +156,22 @@ function _spectra_from_hdu(hdu, primary_cards, product, hdu_index; T::Type)
             product,
             hdu_index;
             T = T,
+            units = units,
         )
-        return isnothing(spectrum) ? (SpectrumBase.SingleSpectrum[], 1) : ([spectrum], 0)
+        return isnothing(spectrum) ?
+            (SpectrumBase.SingleSpectrum[], 1, inconsistent) :
+            ([spectrum], 0, inconsistent)
     end
 
     spectra = SpectrumBase.SingleSpectrum[]
     skipped = 0
+    inconsistent_lengths = 0
     for row in rows
         columns = Dict{Symbol,Any}(
             name => getproperty(row, name)
             for name in names if name ∉ (:WAVELENGTH, :FLUX)
         )
-        spectrum = _build_spectrum(
+        spectrum, inconsistent = _build_spectrum(
             getproperty(row, :WAVELENGTH),
             getproperty(row, :FLUX),
             columns,
@@ -168,7 +180,9 @@ function _spectra_from_hdu(hdu, primary_cards, product, hdu_index; T::Type)
             product,
             hdu_index;
             T = T,
+            units = units,
         )
+        inconsistent_lengths += inconsistent
         if isnothing(spectrum)
             skipped += 1
         else
@@ -176,7 +190,7 @@ function _spectra_from_hdu(hdu, primary_cards, product, hdu_index; T::Type)
         end
     end
 
-    spectra, skipped
+    spectra, skipped, inconsistent_lengths
 end
 
 function _build_spectrum(
@@ -188,6 +202,7 @@ function _build_spectrum(
     product,
     hdu_index;
     T::Type,
+    units,
 )
     wavelength = T.(collect(wavelength_values))
     flux = T.(collect(flux_values))
@@ -196,8 +211,25 @@ function _build_spectrum(
         "$(length(wavelength)) != $(length(flux)).",
     ))
 
+    sample_count = _n_alongdisp(columns)
+    inconsistent_length = false
+    if !isnothing(sample_count)
+        0 <= sample_count <= length(wavelength) || throw(ArgumentError(
+            "N_ALONGDISP must be between 0 and $(length(wavelength)) in HDU $hdu_index, " *
+            "but found $sample_count.",
+        ))
+        inconsistent_length = sample_count != count(isfinite, wavelength)
+        wavelength = wavelength[1:sample_count]
+        flux = flux[1:sample_count]
+        columns = Dict{Symbol,Any}(
+            name => value isa AbstractVector && length(value) == length(wavelength_values) ?
+                value[1:sample_count] : value
+            for (name, value) in columns
+        )
+    end
+
     valid = isfinite.(wavelength)
-    any(valid) || return nothing
+    any(valid) || return nothing, inconsistent_length
     wavelength = wavelength[valid]
     flux = flux[valid]
     (issorted(wavelength) || issorted(wavelength; rev = true)) || throw(ArgumentError(
@@ -210,12 +242,9 @@ function _build_spectrum(
         masked_columns[name] = _copy_column(masked)
     end
 
-    wavelength_units = _required_column_unit(hdu.cards, :WAVELENGTH)
-    flux_units = _required_column_unit(hdu.cards, :FLUX)
-    wavelength_unit = _parse_required_unit(wavelength_units, :WAVELENGTH)
-    flux_unit = _parse_required_unit(flux_units, :FLUX)
-    wavelength = wavelength .* wavelength_unit
-    flux = flux .* flux_unit
+    wavelength_units, flux_units, wavelength_unit, flux_unit = units
+    !isnothing(wavelength_unit) && (wavelength = wavelength .* wavelength_unit)
+    !isnothing(flux_unit) && (flux = flux .* flux_unit)
 
     column_units = Dict{Symbol,String}()
     processed_columns = Dict{Symbol,Any}()
@@ -261,7 +290,13 @@ function _build_spectrum(
     )
 
     _add_column_aliases!(metadata, processed_columns)
-    SpectrumBase.Spectrum(wavelength, flux, metadata)
+    SpectrumBase.Spectrum(wavelength, flux, metadata), inconsistent_length
+end
+
+function _n_alongdisp(columns)
+    value = get(columns, :N_ALONGDISP, nothing)
+    value isa AbstractVector && return nothing
+    _optional_int(value)
 end
 
 function _add_column_aliases!(metadata, columns)
@@ -303,12 +338,24 @@ function _attach_optional_unit(value, raw_unit)
     value .* parsed
 end
 
-function _parse_required_unit(raw_unit, column)
+function _parse_required_unit(raw_unit, column, hdu_index)
+    if isempty(raw_unit)
+        @warn "Required column $column has no FITS unit in HDU $hdu_index; values will remain unitless."
+        return nothing
+    end
     parsed = _try_parse_unit(raw_unit)
     isnothing(parsed) && throw(ArgumentError(
         "Could not parse FITS unit $(repr(raw_unit)) for required column $column.",
     ))
     parsed
+end
+
+function _spectrum_units(hdu, hdu_index)
+    wavelength_units = _column_unit(hdu.cards, :WAVELENGTH)
+    flux_units = _column_unit(hdu.cards, :FLUX)
+    wavelength_unit = _parse_required_unit(wavelength_units, :WAVELENGTH, hdu_index)
+    flux_unit = _parse_required_unit(flux_units, :FLUX, hdu_index)
+    wavelength_units, flux_units, wavelength_unit, flux_unit
 end
 
 function _try_parse_unit(raw_unit)
@@ -319,12 +366,6 @@ function _try_parse_unit(raw_unit)
     catch
         nothing
     end
-end
-
-function _required_column_unit(cards, column)
-    raw_unit = _column_unit(cards, column)
-    isempty(raw_unit) && throw(ArgumentError("Required column $column has no FITS unit."))
-    raw_unit
 end
 
 function _column_unit(cards, column)

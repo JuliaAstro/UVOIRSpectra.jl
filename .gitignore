@@ -9,3 +9,6 @@ Manifest.toml
 # Editor files
 .vscode/
 .DS_Store
+
+# Documenter output
+docs/build/

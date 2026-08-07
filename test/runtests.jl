@@ -179,6 +179,89 @@ end
     end
 end
 
+@testset "N_ALONGDISP limits padded rows" begin
+    mktempdir() do directory
+        path = joinpath(directory, "padded_c1d.fits")
+        data = [(
+            SOURCE_ID = 10,
+            WAVELENGTH = [1.0, 1.1, 1.2, 1.3],
+            FLUX = [2.0, 3.0, 4.0, 5.0],
+            ERROR = [0.1, 0.2, 0.3, 0.4],
+            N_ALONGDISP = 2,
+        )]
+        hdu = spectrum_hdu(data; extname = "COMBINE1D", units = [
+            :WAVELENGTH => "um",
+            :FLUX => "Jy",
+            :ERROR => "Jy",
+        ])
+        write_product(path, [hdu]; instrument = "NIRISS", exposure_type = "NIS_WFSS")
+
+        spectra = @test_logs (:warn, r"N_ALONGDISP disagreed") read_spectra(path)
+
+        @test length(spectra) == 1
+        @test ustrip.(spectral_axis(only(spectra))) == [1.0, 1.1]
+        @test ustrip.(flux_axis(only(spectra))) == [2.0, 3.0]
+        @test ustrip.(only(spectra).errors) == [0.1, 0.2]
+
+        padded_path = joinpath(directory, "nan_padded_c1d.fits")
+        padded_data = [(
+            WAVELENGTH = [1.0, 1.1, NaN, NaN],
+            FLUX = [2.0, 3.0, NaN, NaN],
+            N_ALONGDISP = 2,
+        )]
+        padded_hdu = spectrum_hdu(padded_data; extname = "COMBINE1D", units = [
+            :WAVELENGTH => "um",
+            :FLUX => "Jy",
+        ])
+        write_product(padded_path, [padded_hdu]; instrument = "NIRISS", exposure_type = "NIS_WFSS")
+        padded_spec = only(@test_logs read_spectra(padded_path))
+        @test ustrip.(spectral_axis(padded_spec)) == [1.0, 1.1]
+
+        invalid_path = joinpath(directory, "invalid_length_c1d.fits")
+        invalid_data = [(
+            WAVELENGTH = [1.0, 1.1],
+            FLUX = [2.0, 3.0],
+            N_ALONGDISP = 3,
+        )]
+        invalid_hdu = spectrum_hdu(invalid_data; extname = "COMBINE1D", units = [
+            :WAVELENGTH => "um",
+            :FLUX => "Jy",
+        ])
+        write_product(invalid_path, [invalid_hdu]; instrument = "NIRISS", exposure_type = "NIS_WFSS")
+        @test_throws ArgumentError read_spectra(invalid_path)
+    end
+end
+
+@testset "missing required units" begin
+    mktempdir() do directory
+        path = joinpath(directory, "unitless_x1d.fits")
+        hdu = spectrum_hdu(
+            (WAVELENGTH = [1.0, 1.1], FLUX = [2.0, 3.0]);
+            units = [:WAVELENGTH => "", :FLUX => ""],
+        )
+        write_product(path, [hdu])
+
+        spec = @test_logs(
+            (:warn, r"WAVELENGTH has no FITS unit"),
+            (:warn, r"FLUX has no FITS unit"),
+            read_spectrum(path),
+        )
+
+        @test spectral_axis(spec) == [1.0, 1.1]
+        @test flux_axis(spec) == [2.0, 3.0]
+        @test spec.wavelength_units == ""
+        @test spec.flux_units == ""
+
+        invalid_path = joinpath(directory, "invalid_unit_x1d.fits")
+        invalid_hdu = spectrum_hdu(
+            (WAVELENGTH = [1.0, 1.1], FLUX = [2.0, 3.0]);
+            units = [:WAVELENGTH => "not-a-unit", :FLUX => "Jy"],
+        )
+        write_product(invalid_path, [invalid_hdu])
+        @test_throws ArgumentError read_spectrum(invalid_path)
+    end
+end
+
 @testset "multiple extensions and gzip" begin
     mktempdir() do directory
         path = joinpath(directory, "multiple_x1d.fits")
