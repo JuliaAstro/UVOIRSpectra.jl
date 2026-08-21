@@ -15,6 +15,8 @@ makedocs(;
     pages = [
         "Home" => "index.md",
         "Loading spectra" => "loading.md",
+        "Working with spectra" => "working_with_spectra.md",
+        "Building the documentation" => "development.md",
         "API reference" => "reference.md",
     ],
 )

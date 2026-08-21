@@ -1,84 +1,201 @@
 # Loading spectra
 
-## One spectrum
+UVOIRSpectra currently reads extracted JWST `x1d` and `c1d` FITS products.
+Both ordinary `.fits` files and gzip-compressed `.fits.gz` files are accepted.
 
-[`read_spectrum`](@ref) returns one `SpectrumBase.SingleSpectrum`. It throws an
-error when the product contains multiple spectra so that data is not silently
-discarded.
+## Choose a loading function
+
+| Situation | Function | Result |
+|:--|:--|:--|
+| The file contains exactly one spectrum | `read_spectrum(path)` | one `SingleSpectrum` |
+| The file may contain several sources or orders | `read_spectra(path)` | a vector of spectra |
+| You want to identify the product before loading it | `inspect_product(path)` | a descriptive named tuple |
+
+`read_spectrum` does not silently select the first result. If the file contains
+more than one usable spectrum, it reports how many it found and asks you to use
+`read_spectra`.
+
+## Inspect before loading
+
+Inspection reads the FITS headers without loading the science arrays:
 
 ```julia
-spec = read_spectrum("observation_x1d.fits.gz")
+using UVOIRSpectra
+
+path = "jw07929088001_03102_00010_nrs1_x1d.fits.gz"
+info = inspect_product(path)
+
+info.product          # :x1d
+info.kind             # :single_spectrum or :spectra_collection
+info.spectrum_count   # number suggested by the table layout
+info.instrument       # for example, "NIRSPEC"
+info.exposure_type    # for example, "NRS_FIXEDSLIT"
+info.target
 ```
 
-## Collections
+The `hdus` field gives a summary of every FITS extension:
 
-[`read_spectra`](@ref) always returns a vector. This covers products containing
-multiple sources, spectral orders, or `EXTRACT1D` extensions.
+```julia
+for hdu in info.hdus
+    println(hdu.index, "  ", hdu.extname, "  rows=", hdu.rows)
+end
+```
+
+`spectrum_count` is estimated from the FITS table shape. The number returned by
+`read_spectra` can be smaller if rows contain no usable wavelength samples.
+
+## Read one spectrum
+
+NIRSpec fixed-slit and IFU `x1d` products commonly contain one extracted 1D
+spectrum:
+
+```julia
+using UVOIRSpectra
+using SpectrumBase: flux_axis, spectral_axis
+using Unitful: unit
+
+spec = read_spectrum(path)
+
+length(spec)
+first(spectral_axis(spec))
+first(flux_axis(spec))
+unit(first(spectral_axis(spec)))
+unit(first(flux_axis(spec)))
+```
+
+The result is a `SpectrumBase.SingleSpectrum`. Its spectral and flux axes have
+the same number of samples. Units are read from the corresponding FITS
+`TUNITn` headers and attached without changing the stored values.
+
+To request `Float32` values instead of the default `Float64`:
+
+```julia
+spec = read_spectrum(path; T = Float32)
+```
+
+## Read a collection
+
+NIRISS and NIRCam WFSS products can contain several sources, while SOSS and
+other observing modes can contain several spectral orders or extensions. Use
+`read_spectra` for these files:
 
 ```julia
 spectra = read_spectra("observation_c1d.fits")
+
 length(spectra)
+first_spec = spectra[1]
+first_spec.source_id
+first_spec.spectral_order
+length(first_spec)
 ```
 
-Each spectrum keeps source, spectral-order, slit, and extension information in
-its metadata. Additional FITS columns are available through `spec.columns`.
-Common columns also have aliases such as `spec.errors`, `spec.quality`, and
-`spec.background` when present.
-
-Wavelength and flux units are attached with Unitful without converting the
-stored values. Empty required unit headers produce unitless values and a
-warning. Unrecognized non-empty units produce an error.
-
-## Converting units
-
-Compatible wavelength and flux units can be converted with `Unitful.uconvert`.
-For example, this converts micrometres to nanometres and janskys to
-millijanskys:
+You can select a particular source using its metadata:
 
 ```julia
-using SpectrumBase: flux_axis, spectral_axis, spectrum
-using Unitful, UnitfulAstro
-
-spec = read_spectrum("observation_x1d.fits")
-
-converted = spectrum(
-    uconvert.(u"nm", spectral_axis(spec)),
-    uconvert.(u"mJy", flux_axis(spec));
-    spec.meta...,
-)
+source_10 = filter(spec -> spec.source_id == 10, spectra)
 ```
 
-This also works for conversions such as `W/m^2/μm` to `W/m^2/nm`.
+A vector-valued table row becomes one spectrum. When a file contains several
+`EXTRACT1D` or `COMBINE1D` extensions, spectra from all matching extensions are
+placed into the same returned vector. Their original location remains visible
+through `spec.extension` and `spec.extension_version`.
 
-Wavelength and frequency axes can be converted with SpectrumBase:
+## Spectrum metadata
+
+FITS information is stored in each spectrum's metadata and can be accessed as
+normal properties:
 
 ```julia
-using SpectrumBase: to_frequency, to_wavelength
-
-frequency_spec = to_frequency(spec; unit = u"THz")
-wavelength_spec = to_wavelength(frequency_spec; unit = u"μm")
+spec.product
+spec.telescope
+spec.instrument
+spec.detector
+spec.exposure_type
+spec.target
+spec.filter
+spec.grating
+spec.source_id
+spec.spectral_order
+spec.slit
+spec.extension
+spec.extension_version
 ```
 
-These functions use ``ν = c/λ`` and preserve the flux values. They do not
-convert ``F_λ`` to ``F_ν`` because loaded products may already use a
-frequency-based flux unit such as `Jy` even when their spectral axis is
-wavelength.
+The original unit strings are retained separately from the attached units:
 
-For padded vector-valued rows, `N_ALONGDISP` sets the vector length. Non-finite
-wavelength samples inside that range are removed together with the matching
-flux, uncertainty, quality, and auxiliary samples.
+```julia
+spec.wavelength_units
+spec.flux_units
+spec.column_units
+```
 
-## Inspecting products
+Common optional columns receive convenient aliases when present:
 
-[`inspect_product`](@ref) reads the headers and reports the detected product
-without loading the science arrays:
+```julia
+spec.errors
+spec.quality
+spec.background
+spec.background_error
+spec.flux_var_poisson
+spec.flux_var_rnoise
+spec.flux_var_flat
+spec.weight
+spec.n_input
+```
+
+All additional table columns remain available in `spec.columns`, using their
+original FITS column names as symbols:
+
+```julia
+keys(spec.columns)
+spec.columns[:DQ]
+```
+
+Not every product contains every field. Use `hasproperty` before accessing an
+optional alias:
+
+```julia
+if hasproperty(spec, :errors)
+    errors = spec.errors
+end
+```
+
+## Invalid samples and quality flags
+
+Non-finite wavelength samples, such as `NaN`, cannot identify a spectral
+coordinate. The loader removes them and removes the corresponding entries from
+flux, uncertainty, quality, and other per-sample columns.
+
+Non-finite flux values are retained because a valid wavelength may still have
+an unavailable flux measurement. `DQ` values are preserved as `spec.quality`,
+but the loader does not automatically discard samples marked as bad.
+
+For padded vector-valued rows, `N_ALONGDISP` sets the number of stored samples.
+If it disagrees with the number of finite wavelengths, the loader uses
+`N_ALONGDISP` and emits a warning.
+
+Rows with no valid wavelength samples are skipped. One summary warning reports
+how many rows were skipped.
+
+## Units and warnings
+
+If a required `WAVELENGTH` or `FLUX` unit header is empty, the loader returns
+unitless values and emits a warning. An unrecognized non-empty unit produces an
+error rather than silently attaching the wrong unit.
+
+For unit conversion, wavelength-frequency conversion, and reddening examples,
+see [Working with spectra](@ref).
+
+## Unsupported products
+
+Products such as `cal`, `s2d`, and `s3d` represent spectral images or cubes,
+while `i2d`, `rate`, and `rateints` are image-like products. Time-series
+`x1dints` products also need a different representation. They can be identified
+with `inspect_product`, but `read_spectrum` and `read_spectra` currently reject
+them with an error.
 
 ```julia
 info = inspect_product("observation_s3d.fits")
-info.product
-info.kind
-info.hdus
+info.product  # :s3d
+info.kind     # :spectral_image
 ```
-
-This is useful for identifying unsupported image, cube, and time-series
-products before attempting to load them as spectra.
