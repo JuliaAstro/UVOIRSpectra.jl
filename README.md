@@ -11,20 +11,23 @@ The loader has been tested with NIRSpec fixed-slit, IFU, and MSA products;
 NIRISS WFSS and SOSS products; NIRCam WFSS products; and MIRI LRS and MRS
 products.
 
-## Development setup
+## Installation
 
-The current NIRISS WFSS files need the local FITSFiles fixes for
-one-dimensional `TDIM` values and scaled unsigned integer columns. From the
-`gsoc` directory:
+UVOIRSpectra and the renamed SpectrumBase package are not registered under
+their current names yet. Install both directly from GitHub:
 
 ```julia
 import Pkg
-
-Pkg.activate("UVOIRSpectra")
-Pkg.develop(path="../FITSFiles.jl")
-Pkg.develop(path="../Spectra.jl")
-Pkg.instantiate()
+Pkg.add(url="https://github.com/JuliaAstro/SpectrumBase.jl")
+Pkg.add(url="https://github.com/JuliaAstro/UVOIRSpectra.jl")
 ```
+
+Vector-valued WFSS products also require the pending FITSFiles fixes for
+one-dimensional `TDIM` values and scaled unsigned integer columns. These will
+work through the normal installation once the fixes are released.
+
+The development documentation is available at
+[juliaastro.org/UVOIRSpectra/dev](https://juliaastro.org/UVOIRSpectra/dev/).
 
 ## Reading one spectrum
 
@@ -47,6 +50,8 @@ spec.exposure_type
 
 Wavelength and flux units are attached using Unitful. Values are not converted:
 a FITS wavelength stored as `1.2` with `TUNIT = "um"` becomes `1.2 μm`.
+If a required unit header is empty, the values remain unitless and the loader
+warns instead of rejecting the spectrum.
 
 ## Reading a collection
 
@@ -66,8 +71,10 @@ spectra[1].columns
 Each element is a `SpectrumBase.SingleSpectrum`. Source, order, slit, and FITS
 extension information are stored in its metadata. A source ID may come from
 either a table column or an HDU header. Non-finite wavelength padding is
-removed. Rows containing no valid wavelength samples are skipped with one
-summary warning per file.
+removed. For padded vector columns, `N_ALONGDISP` sets the stored vector length;
+the loader warns if it disagrees with the finite wavelength count. Rows
+containing no valid wavelength samples are skipped with one summary warning per
+file.
 
 ## Inspecting a product
 
